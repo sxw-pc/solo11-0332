@@ -1,4 +1,5 @@
 """Traffic admission, immutable observations and actual rolling evaluations."""
+from . import capability
 from .policy import config, move_clock, route_row
 from .store import enum, find, insert, keys, require, rows, text
 
@@ -56,10 +57,43 @@ def admit(db, args):
     require(db.execute('SELECT 1 FROM traffic_admissions WHERE route=? AND request=?',
                        (route['route'], request)).fetchone() is None,
             'request_reused', 'request identity already has a durable admission decision')
-    verdict = 'admitted' if route['mode'] == 'general' else 'blocked'
+    if route['mode'] != 'general':
+        verdict = 'blocked'
+        detail = None
+    else:
+        # Re-judge the actual dependency capability for every new request;
+        # completed admissions keep their original verdict and are never rewritten.
+        has_contract = db.execute('SELECT 1 FROM dependency_contracts WHERE route=?',
+                                  (route['route'],)).fetchone() is not None
+        detail = capability.adjudicate(db, route, at) if has_contract else None
+        verdict = detail['verdict'] if detail else 'admitted'
     insert(db, 'traffic_admissions', route=route['route'], request=request,
            epoch=route['epoch'], at=at, verdict=verdict)
-    return {'status': f'traffic_{verdict}', 'request': request, 'epoch': route['epoch']}
+    answer = {'status': f'traffic_{verdict}', 'request': request, 'epoch': route['epoch']}
+    if route['mode'] != 'general':
+        answer['reason'] = 'circuit_open'
+    elif detail is not None:
+        if verdict == 'blocked':
+            answer['reason'] = 'dependency_open'
+        answer['slots'] = detail['slots']
+        answer['dependency_events'] = detail['events']
+    return answer
+
+
+def adjudicate(db, args):
+    """Explicit open-circuit/substitution judgement without admitting traffic."""
+    keys(args, ('route', 'at'))
+    route = route_row(db, args['route'])
+    at = move_clock(db, route, args['at'])
+    has_contract = db.execute('SELECT 1 FROM dependency_contracts WHERE route=?',
+                              (route['route'],)).fetchone() is not None
+    if not has_contract:
+        return {'status': 'capability_admitted', 'route': route['route'], 'at': at,
+                'mode': route['mode'], 'verdict': 'admitted'}
+    result = capability.adjudicate(db, route, at)
+    result.update({'status': f"capability_{result['verdict']}", 'route': route['route'],
+                   'at': at, 'mode': route['mode']})
+    return result
 
 
 def observe(db, args):
