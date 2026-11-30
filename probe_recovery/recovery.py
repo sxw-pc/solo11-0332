@@ -94,7 +94,8 @@ def decide(db, args):
     require(votes >= threshold, 'too_few_operators', f'need {threshold} independent probe operators; got {votes}')
     if maintenance:
         existing = db.execute('''SELECT 1 FROM maintenance_windows WHERE route=? AND epoch=?
-                              AND operator=? AND expires_at>? AND used_count<limit_count''',
+                              AND operator=? AND revoked_at IS NULL
+                              AND expires_at>? AND used_count<limit_count''',
                               (route['route'], route['epoch'], operator, at)).fetchone()
         require(existing is None, 'maintenance_overlap', 'operator already has a usable maintenance window')
     artifact = f'{auth["kind"]}:{grant_id}'
@@ -106,7 +107,7 @@ def decide(db, args):
         deadline = min(auth['expires_at'], at + policy['maintenance_ttl'])
         insert(db, 'maintenance_windows', window=artifact, route=route['route'], epoch=route['epoch'],
                operator=operator, starts_at=at, expires_at=deadline, limit_count=policy['maintenance_limit'],
-               used_count=0)
+               used_count=0, revoked_at=None, revoked_by=None)
         return {'status': disposition, 'window': artifact, 'expires_at': deadline,
                 'ticket_limit': policy['maintenance_limit'], 'evidence_digest': case['evidence_digest']}
     expired = expire(db, route, at)
