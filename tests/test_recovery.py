@@ -1,4 +1,4 @@
-from probe_recovery.demo import grant, record_vote, trip
+from probe_recovery.demo import grant, plan_ramp, record_vote, trip
 from tests.support import DomainCase
 
 
@@ -16,8 +16,19 @@ class RecoveryTests(DomainCase):
     def capture(self, case_id, tickets, at):
         return self.act('evidence.capture', route='payments', case_id=case_id, tickets=tickets, at=at)
 
-    def decide(self, case_id, grant_id, at, operator='lead'):
-        return self.act('recovery.decide', case_id=case_id, grant_id=grant_id, operator=operator, at=at)
+    def plan(self, commitment_id='ramp', at=8, **extra):
+        return plan_ramp(self.act, commitment_id, at, **extra)
+
+    def decide(self, case_id, grant_id, at, operator='lead', commitment_id=None):
+        if commitment_id is None:
+            return self.act('recovery.decide', case_id=case_id, grant_id=grant_id,
+                            operator=operator, at=at)
+        return self.act('recovery.decide', case_id=case_id, grant_id=grant_id,
+                        operator=operator, at=at, commitment_id=commitment_id)
+
+    def reopen(self, case_id, grant_id='release', commitment_id='ramp', at=8):
+        self.plan(commitment_id, at)
+        return self.decide(case_id, grant_id, at, commitment_id=commitment_id)
 
     def healthy_case(self):
         record_vote(self.act, 'one', 'north', 6)
@@ -37,7 +48,7 @@ class RecoveryTests(DomainCase):
         self.assertEqual(self.capture('recovered', ['kept', 'replacement'], 10)['status'], 'case_captured')
         self.issue('pending', 10)
         grant(self.act, 'general', 'release', 10)
-        opened = self.decide('recovered', 'release', 10)
+        opened = self.reopen('recovered', 'release', 'ramp', 10)
         self.assertEqual(opened['status'], 'general_reopened')
         self.assertEqual(opened['superseded_tickets'], ['pending'])
         self.assertEqual(self.complete('pending', 11)['status'], 'probe_superseded')
@@ -59,7 +70,8 @@ class RecoveryTests(DomainCase):
         self.assertEqual(self.issue('wrong-operator', 8, window=maintenance['window'])['code'], 'maintenance_scope')
         self.assertEqual(self.issue('legit', 8, 'lead', window=maintenance['window'])['status'],
                          'maintenance_probe_issued')
-        opening = self.decide('case', 'release', 8)
+        self.plan('ramp', 8)
+        opening = self.decide('case', 'release', 8, commitment_id='ramp')
         self.assertEqual(opening['status'], 'general_reopened')
         self.assertEqual(opening['evidence_digest'], case['evidence_digest'])
         self.assertEqual(maintenance['evidence_digest'], case['evidence_digest'])
@@ -76,7 +88,7 @@ class RecoveryTests(DomainCase):
         record_vote(self.act, 'new-one', 'north', 10)
         record_vote(self.act, 'new-two', 'south', 11)
         self.assertEqual(self.capture('clean', ['new-one', 'new-two'], 12)['status'], 'case_captured')
-        self.assertEqual(self.decide('clean', 'release', 12)['status'], 'general_reopened')
+        self.assertEqual(self.reopen('clean', 'release', 'ramp', 12)['status'], 'general_reopened')
         self.assert_replayed()
 
     def test_maintenance_respects_cap_expiry_and_cannot_vote(self):
@@ -101,10 +113,12 @@ class RecoveryTests(DomainCase):
         self.assertEqual(self.capture('duplicate', ['one', 'one'], 8)['code'], 'duplicate_vote')
         self.capture('single', ['one', 'two'], 8)
         grant(self.act, 'general', 'release', 8, ttl=30)
-        self.assertEqual(self.decide('single', 'release', 8)['code'], 'too_few_operators')
+        self.plan('ramp', 8)
+        self.assertEqual(self.decide('single', 'release', 8, commitment_id='ramp')['code'],
+                         'too_few_operators')
         record_vote(self.act, 'three', 'south', 9)
         self.capture('later', ['one', 'three'], 10)
-        self.assertEqual(self.decide('later', 'release', 19)['code'], 'stale_vote')
+        self.assertEqual(self.decide('later', 'release', 19, commitment_id='ramp')['code'], 'stale_vote')
         self.assert_replayed()
 
     def test_revocation_and_scope_do_not_consume_valid_grant(self):
@@ -117,5 +131,5 @@ class RecoveryTests(DomainCase):
                          'grant_revoked')
         self.assertEqual(self.decide('case', 'closed', 8)['code'], 'grant_closed')
         self.assertEqual(self.decide('case', 'usable', 8, 'other')['code'], 'grant_scope')
-        self.assertEqual(self.decide('case', 'usable', 8)['status'], 'general_reopened')
+        self.assertEqual(self.reopen('case', 'usable', 'ramp', 8)['status'], 'general_reopened')
         self.assert_replayed()

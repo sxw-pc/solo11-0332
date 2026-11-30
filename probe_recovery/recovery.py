@@ -1,4 +1,5 @@
 """Independent authorities issue scoped grants and persist distinct recovery artifacts."""
+from . import ramp
 from .evidence import at_decision
 from .policy import config, move_clock, route_row
 from .store import enum, find, insert, integer, keys, require, text
@@ -30,6 +31,7 @@ CREATE TABLE general_openings (
     route TEXT NOT NULL REFERENCES routes(route),
     incident_epoch INTEGER NOT NULL,
     new_epoch INTEGER NOT NULL,
+    commitment_id TEXT NOT NULL REFERENCES ramp_commitments(commitment_id),
     at INTEGER NOT NULL,
     evidence_digest TEXT NOT NULL,
     FOREIGN KEY(route, incident_epoch) REFERENCES incidents(route, epoch),
@@ -73,7 +75,7 @@ def revoke(db, args):
 
 
 def decide(db, args):
-    keys(args, ('case_id', 'grant_id', 'operator', 'at'))
+    keys(args, ('case_id', 'grant_id', 'operator', 'at'), ('commitment_id',))
     case_id = text(args['case_id'], 'case_id')
     grant_id = text(args['grant_id'], 'grant_id')
     operator = text(args['operator'], 'operator')
@@ -109,6 +111,11 @@ def decide(db, args):
                used_count=0)
         return {'status': disposition, 'window': artifact, 'expires_at': deadline,
                 'ticket_limit': policy['maintenance_limit'], 'evidence_digest': case['evidence_digest']}
+    # General recovery never opens the floodgates: an independently issued ramp
+    # commitment binds this incident to the new traffic generation and meters admission.
+    commitment_id = text(args['commitment_id'], 'commitment_id') if 'commitment_id' in args else None
+    require(commitment_id is not None, 'ramp_required',
+            'general recovery requires an independently issued ramp commitment')
     expired = expire(db, route, at)
     superseded = [row[0] for row in db.execute('''SELECT ticket FROM probe_tickets WHERE route=?
                        AND epoch=? AND state='pending' ORDER BY ticket''', (route['route'], route['epoch']))]
@@ -118,7 +125,13 @@ def decide(db, args):
     db.execute('UPDATE incidents SET resolved_at=? WHERE route=? AND epoch=?', (at, route['route'], route['epoch']))
     insert(db, 'activations', route=route['route'], version=route['active_policy'], epoch=epoch,
            at=at, reason='general_reopening')
+    ramp.activate_opening(db, route, commitment_id, artifact, at, epoch)
     insert(db, 'general_openings', opening=artifact, route=route['route'], incident_epoch=route['epoch'],
-           new_epoch=epoch, at=at, evidence_digest=case['evidence_digest'])
-    return {'status': disposition, 'opening': artifact, 'new_epoch': epoch, 'expired_tickets': expired,
+           new_epoch=epoch, commitment_id=commitment_id, at=at, evidence_digest=case['evidence_digest'])
+    first = db.execute('SELECT * FROM ramp_stages WHERE commitment_id=? AND stage=1',
+                       (commitment_id,)).fetchone()
+    return {'status': disposition, 'opening': artifact, 'new_epoch': epoch,
+            'commitment_id': commitment_id, 'ramp_stage': 1,
+            'stage_quota': first['quota'], 'stage_inflight_cap': first['inflight_cap'],
+            'stage_deadline': first['deadline'], 'expired_tickets': expired,
             'superseded_tickets': superseded, 'evidence_digest': case['evidence_digest']}

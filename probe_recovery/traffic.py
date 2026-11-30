@@ -1,4 +1,5 @@
 """Traffic admission, immutable observations and actual rolling evaluations."""
+from . import ramp
 from .policy import config, move_clock, route_row
 from .store import enum, find, insert, keys, require, rows, text
 
@@ -10,6 +11,7 @@ CREATE TABLE traffic_admissions (
     epoch INTEGER NOT NULL,
     at INTEGER NOT NULL,
     verdict TEXT NOT NULL CHECK (verdict IN ('admitted', 'blocked')),
+    reason TEXT NOT NULL,
     PRIMARY KEY(route, request)
 );
 CREATE TABLE traffic_outcomes (
@@ -38,7 +40,8 @@ CREATE TABLE incidents (
     epoch INTEGER NOT NULL,
     policy INTEGER NOT NULL,
     opened_at INTEGER NOT NULL,
-    trigger_evaluation TEXT NOT NULL,
+    trigger_evaluation TEXT,
+    cause TEXT NOT NULL,
     resolved_at INTEGER,
     PRIMARY KEY(route, epoch),
     FOREIGN KEY(route, trigger_evaluation) REFERENCES window_evaluations(route, evaluation)
@@ -56,10 +59,21 @@ def admit(db, args):
     require(db.execute('SELECT 1 FROM traffic_admissions WHERE route=? AND request=?',
                        (route['route'], request)).fetchone() is None,
             'request_reused', 'request identity already has a durable admission decision')
-    verdict = 'admitted' if route['mode'] == 'general' else 'blocked'
+    if route['mode'] != 'general':
+        verdict, reason, binding = 'blocked', 'circuit_open', None
+    else:
+        decision, gate = ramp.admit_gate(db, route, at)
+        if decision == 'blocked':
+            verdict, reason, binding = 'blocked', gate, None
+        else:
+            verdict, reason, binding = 'admitted', 'ramp' if gate else 'general', gate
     insert(db, 'traffic_admissions', route=route['route'], request=request,
-           epoch=route['epoch'], at=at, verdict=verdict)
-    return {'status': f'traffic_{verdict}', 'request': request, 'epoch': route['epoch']}
+           epoch=route['epoch'], at=at, verdict=verdict, reason=reason)
+    if binding is not None:
+        commitment, stage = binding
+        ramp.bind_admission(db, route, request, commitment, stage)
+    return {'status': f'traffic_{verdict}', 'request': request, 'epoch': route['epoch'],
+            **({'reason': reason} if verdict == 'blocked' else {})}
 
 
 def observe(db, args):
@@ -77,9 +91,13 @@ def observe(db, args):
             'outcome_already_recorded', 'observation identity already has an outcome')
     insert(db, 'traffic_outcomes', route=route['route'], request=request,
            epoch=admission['epoch'], at=at, outcome=outcome)
+    halt = ramp.on_outcome(db, route, admission, outcome, at)
     active = route['mode'] == 'general' and admission['epoch'] == route['epoch']
-    return {'status': 'outcome_observed' if active else 'late_outcome_archived',
-            'request': request, 'epoch': admission['epoch']}
+    status = 'outcome_observed' if active else 'late_outcome_archived'
+    result = {'status': status, 'request': request, 'epoch': admission['epoch']}
+    if halt is not None:
+        result['ramp'] = halt
+    return result
 
 
 def evaluate(db, args):
@@ -110,6 +128,6 @@ def evaluate(db, args):
     if verdict == 'circuit_opened':
         db.execute("UPDATE routes SET mode='open', opened_at=? WHERE route=?", (at, route['route']))
         insert(db, 'incidents', route=route['route'], epoch=route['epoch'], policy=route['active_policy'],
-               opened_at=at, trigger_evaluation=ref, resolved_at=None)
+               opened_at=at, trigger_evaluation=ref, cause='window', resolved_at=None)
     return {'status': verdict, 'floor_exclusive': floor, 'as_of': at,
             'total': total, 'bad': bad, 'evidence': evidence, 'epoch': route['epoch']}
