@@ -23,6 +23,7 @@ python -B -m unittest discover -s tests -t . -v
 | 配置和流量 | `policy.define`、`policy.activate`、`traffic.admit`、`traffic.observe`、`traffic.evaluate` | 策略版本、准入、完成、窗口裁决和事故分别保存。窗口取当前代次的 `(at-window, at]` 实际完成，达到最小样本数后再比坏结果比例。阻断的请求无资格提交样本。 |
 | 持久试探 | `probe.issue`、`probe.complete`、`probe.sweep` | 恢复票由冷却和并发上限约束；占用到票据期限或完成为止。维护票另有目的绑定窗口、硬上限和期限，已用名额不返还。 |
 | 证据和恢复 | `evidence.capture`、`recovery.grant`、`recovery.revoke`、`recovery.decide` | 封存当前事故的实际成功票，按独立操作员计票。新坏票可否决旧证据。`maintenance-controller` 签发维护权限，`release-controller` 签发一般开放权限，各自限定使用人和期限。 |
+| 资格长轮询 | `recovery.subscribe`、`recovery.poll` | 只读订阅某份证据对维护或一般恢复是否仍可用，不消费授权也不开放路由。订阅在同一命令事务内原子取得业务快照与等待位置；证据寿命、坏票否决、授权撤销和代次构成依赖版本。共享模式在业务有效期限与依赖版本证明未变时向同案订阅交付同一结论；独占模式每次在自己的读取切面完整重算。每次轮询携带重算预算，预算耗尽的订阅明确等待，不交付未经证明的状态。订阅上限 100 个。 |
 
 ## 夹具发生的事
 
