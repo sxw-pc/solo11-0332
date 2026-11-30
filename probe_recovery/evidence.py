@@ -1,8 +1,6 @@
 """Immutable recovery case capture and current-evidence checks."""
-import json
-
-from .policy import config, move_clock, route_row
-from .store import canonical, digest, find, insert, keys, many, require, text
+from .policy import config, incident_transition, move_clock, route_row
+from .store import digest, find, insert, keys, many, require, text
 
 
 SCHEMA = '''
@@ -25,12 +23,27 @@ CREATE TABLE evidence_votes (
 '''
 
 
-def latest_failure(db, route, at, age):
+def latest_failure(db, route, epoch, at, age):
     return db.execute('''SELECT max(o.observed_at)
         FROM probe_outcomes o JOIN probe_tickets t USING(ticket)
         WHERE t.route=? AND t.epoch=? AND t.kind='recovery' AND o.outcome!='success'
         AND o.observed_at>? AND o.observed_at<=?''',
-        (route['route'], route['epoch'], at - age, at)).fetchone()[0]
+        (route['route'], epoch, at - age, at)).fetchone()[0]
+
+
+def case_votes(db, case_id):
+    return [dict(row) for row in db.execute('''SELECT ticket, operator, issued_at, observed_at
+        FROM evidence_votes WHERE case_id=? ORDER BY ticket''', (case_id,))]
+
+
+def membership_ok(case, votes):
+    return digest([case['route'], case['epoch'], votes]) == case['evidence_digest']
+
+
+def case_identity(db, case):
+    votes = case_votes(db, case['case_id'])
+    require(membership_ok(case, votes), 'case_corrupt', 'case membership differs from capture')
+    return votes
 
 
 def capture(db, args):
@@ -44,7 +57,8 @@ def capture(db, args):
     tickets = [text(value, 'ticket') for value in many(args['tickets'], 'tickets', maximum=128)]
     require(len(set(tickets)) == len(tickets), 'duplicate_vote', 'ticket can only be counted once')
     policy = config(db, route)
-    recent_failure = latest_failure(db, route, at, policy['evidence_ttl'])
+    handoff = incident_transition(db, route)
+    recent_failure = latest_failure(db, route, route['epoch'], at, policy['evidence_ttl'])
     votes = []
     for ticket in sorted(tickets):
         record = find(db, '''SELECT t.route, t.epoch, t.kind, t.operator, t.issued_at, o.observed_at, o.outcome
@@ -53,6 +67,8 @@ def capture(db, args):
         require((record['route'], record['epoch'], record['kind']) ==
                 (route['route'], route['epoch'], 'recovery'), 'vote_scope',
                 'only current-incident recovery tickets provide votes')
+        require(handoff is None or record['issued_at'] >= handoff['at'], 'old_contract_ticket',
+                'a ticket issued before the handoff cannot be spliced into new evidence')
         require(record['outcome'] == 'success', 'adverse_vote', 'failed probes cannot vote for recovery')
         require(record['observed_at'] > at - policy['evidence_ttl'], 'stale_vote', 'probe vote has expired')
         require(recent_failure is None or record['issued_at'] > recent_failure,
@@ -67,12 +83,9 @@ def capture(db, args):
     return {'status': 'case_captured', 'case_id': case, 'votes': votes, 'evidence_digest': fingerprint}
 
 
-def at_decision(db, case, route, policy, at):
-    votes = [dict(row) for row in db.execute('''SELECT ticket, operator, issued_at, observed_at
-              FROM evidence_votes WHERE case_id=? ORDER BY ticket''', (case['case_id'],))]
-    fingerprint = digest([case['route'], case['epoch'], votes])
-    require(fingerprint == case['evidence_digest'], 'case_corrupt', 'case membership differs from capture')
-    last_failure = latest_failure(db, route, at, policy['evidence_ttl'])
+def at_decision(db, case, policy, at):
+    votes = case_identity(db, case)
+    last_failure = latest_failure(db, case, case['epoch'], at, policy['evidence_ttl'])
     for vote in votes:
         require(vote['observed_at'] > at - policy['evidence_ttl'], 'stale_vote', 'case contains expired votes')
         require(last_failure is None or vote['issued_at'] > last_failure,

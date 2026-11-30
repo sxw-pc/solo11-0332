@@ -7,6 +7,7 @@ SCHEMA = '\n'.join(module.SCHEMA.replace('CREATE TABLE ', 'CREATE TABLE IF NOT E
 HANDLERS = {
     'policy.define': policy.define,
     'policy.activate': policy.activate,
+    'policy.transition': policy.transition,
     'traffic.admit': traffic.admit,
     'traffic.observe': traffic.observe,
     'traffic.evaluate': traffic.evaluate,
