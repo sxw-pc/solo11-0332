@@ -21,8 +21,18 @@ python -B -m unittest discover -s tests -t . -v
 | 工作 | 入口 | 数据与判定 |
 | --- | --- | --- |
 | 配置和流量 | `policy.define`、`policy.activate`、`traffic.admit`、`traffic.observe`、`traffic.evaluate` | 策略版本、准入、完成、窗口裁决和事故分别保存。窗口取当前代次的 `(at-window, at]` 实际完成，达到最小样本数后再比坏结果比例。阻断的请求无资格提交样本。 |
-| 持久试探 | `probe.issue`、`probe.complete`、`probe.sweep` | 恢复票由冷却和并发上限约束；占用到票据期限或完成为止。维护票另有目的绑定窗口、硬上限和期限，已用名额不返还。 |
+| 持久试探 | `probe.issue`、`probe.complete`、`probe.sweep`、`probe.calibrate` | 恢复票由冷却和并发上限约束；占用到票据期限或完成为止。维护票另有目的绑定窗口、硬上限和期限，已用名额不返还。 |
 | 证据和恢复 | `evidence.capture`、`recovery.grant`、`recovery.revoke`、`recovery.decide` | 封存当前事故的实际成功票，按独立操作员计票。新坏票可否决旧证据。`maintenance-controller` 签发维护权限，`release-controller` 签发一般开放权限，各自限定使用人和期限。 |
+
+## 录入时刻与实际发生时刻
+
+路由单调时钟只表示本地台账的**录入时刻**（`issued_at`、`observed_at`、`at`）：不同采集节点转交的结果先入库不等于先探测。`probe.issue` 与 `probe.complete` 可携带 `occurrence: {"domain", "reading"}`，由可信采集者证明事件在某时钟域上的实际读数；不带该字段的旧精确输入归一到内置 `route` 域、零偏差，语义不变。
+
+`probe.calibrate` 由独立角色 `time-calibrator` 给出某域的有界整数偏差（不连接真实时间服务器），每条路由至多两个外部域，校准只能向内收紧。读数按当时校准切面展开成真实时间区间 `[reading+lo, reading+high]`；携带发生证明的票每条路由至多八张。
+
+`evidence.capture` 封存时冻结当时的校准切面、每张票的整段发生区间与三值顺序结论（`after`/`before`/`unknown`）。同域两个读数共享同一个未知偏差：读数严格有序就在**所有可行偏差下**成立，可由 `inference: "joint"` 用于恢复；保守合同 `inference: "conservative"` 不做联合推断，任何不确定都拒绝封存。两个独立域之间只承认整段区间不相交的确定顺序，不允许各票自取有利端点。未知的先后原样写为 `unknown`。
+
+票据的有效期与事故范围门禁核验**整段**可能发生区间：区间必须全部落在原事故内、票据有效期内且不晚于录入时刻，任一单端点都不能代替整段核验。封存之后补录真实坏结果或收到收紧校准，只会通过 `recovery.decide` 的重新评估影响后续结论；封存行、摘要与当时结论按原精度保留，后来知道的范围绝不回写旧记录。
 
 ## 夹具发生的事
 

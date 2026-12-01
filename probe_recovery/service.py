@@ -13,6 +13,7 @@ HANDLERS = {
     'probe.issue': tickets.issue,
     'probe.complete': tickets.complete,
     'probe.sweep': tickets.sweep,
+    'probe.calibrate': tickets.calibrate,
     'evidence.capture': evidence.capture,
     'recovery.grant': recovery.grant,
     'recovery.revoke': recovery.revoke,
